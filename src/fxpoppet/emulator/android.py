@@ -54,6 +54,8 @@ MANIFEST_NS = {
 SD_IMG = "sdcard.img"
 SD_IMG_FIRSTBOOT = f"{SD_IMG}.firstboot"
 SYS_IMG = "android-37.0"
+EMULATOR_PORT_MIN = 5554
+EMULATOR_PORT_MAX = 5682
 WORKING_DIR = Path(gettempdir()) / "fxpoppet-emulator"
 
 
@@ -808,32 +810,26 @@ class AndroidEmulator:
         self.terminate()
 
     @staticmethod
-    def search_free_ports(search_port: int | None = None) -> int:
+    def search_free_ports() -> int:
         """Search for a pair of adjacent free ports for use by the Android Emulator.
-        The emulator uses two ports: one as a QEMU control channel, and the other for
-        ADB.
+        The emulator uses two ports: one as a QEMU control channel (an even port), and
+        the other for ADB (the following odd port).
 
         Args:
-            search_port: The first port to try. Ports are attempted sequentially
-                         upwards. The default if None is given is 5554 (the usual ADB
-                         port).
+            None
 
         Returns:
-            The lower port of a pair of two unused ports.
-        """
-        port = search_port or 5554
+            The lower (even) port of a pair of two unused ports.
 
-        # start search for 2 free ports at search_port, and look upwards sequentially
-        # from there
-        while port + 1 <= 0xFFFF:
-            for i in range(2):
-                if not _is_free(port + i):
-                    # continue searching at the next untested port
-                    port = port + i + 1
-                    break
-            else:
+        Raises:
+            AndroidEmulatorError: No free pair of ports exists in the search range.
+        """
+        for port in range(EMULATOR_PORT_MIN, EMULATOR_PORT_MAX + 1, 2):
+            if _is_free(port) and _is_free(port + 1):
                 return port
-        raise AndroidEmulatorError("no open range could be found")
+        raise AndroidEmulatorError(
+            f"no free emulator ports in range {EMULATOR_PORT_MIN}-{EMULATOR_PORT_MAX}"
+        )
 
     @staticmethod
     def remove_avd(avd_name: str) -> None:
