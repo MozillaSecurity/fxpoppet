@@ -3,9 +3,55 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 from subprocess import TimeoutExpired
 
-from pytest import mark
+from pytest import mark, raises
 
-from fxpoppet.emulator.android import main
+from fxpoppet.emulator.android import (
+    EMULATOR_PORT_MAX,
+    EMULATOR_PORT_MIN,
+    AndroidEmulator,
+    AndroidEmulatorError,
+    main,
+)
+
+
+def _busy_ports_is_free(busy):
+    """Build a fake _is_free() where the given ports are in use."""
+    return lambda port: port not in busy
+
+
+@mark.parametrize(
+    "busy, expected",
+    [
+        # all ports are free
+        (set(), 5554),
+        # the emulator control port is in use
+        ({5554}, 5556),
+        # the ADB port of the first pair is in use
+        ({5555}, 5556),
+        # both ports of the first pair are in use
+        ({5554, 5555}, 5556),
+        # first free pair is found after several busy pairs
+        (set(range(5554, 5600)), 5600),
+        # only the last pair in the range is free (5682 console, 5683 ADB)
+        (set(range(5554, 5682)), 5682),
+    ],
+)
+def test_search_free_ports(mocker, busy, expected):
+    """test AndroidEmulator.search_free_ports() finds the first free even port pair"""
+    mocker.patch(
+        "fxpoppet.emulator.android._is_free", side_effect=_busy_ports_is_free(busy)
+    )
+    port = AndroidEmulator.search_free_ports()
+    assert port == expected
+    assert port % 2 == 0
+    assert EMULATOR_PORT_MIN <= port <= EMULATOR_PORT_MAX
+
+
+def test_search_free_ports_none_free(mocker):
+    """test AndroidEmulator.search_free_ports() raises when no pair is free"""
+    mocker.patch("fxpoppet.emulator.android._is_free", return_value=False)
+    with raises(AndroidEmulatorError, match="no free emulator ports in range"):
+        AndroidEmulator.search_free_ports()
 
 
 @mark.parametrize(
