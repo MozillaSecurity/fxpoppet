@@ -230,17 +230,19 @@ class ADBSession:
                 return line.split()[1][5:].strip(b"'").decode("utf-8", errors="ignore")
         return None
 
-    def get_pid(self, package_name: str) -> int | None:
-        """Retrieve process ID for the process with the specified package name.
+    def get_pid(self, package_name: str) -> tuple[int, ...]:
+        """Retrieve process IDs for the processes with the specified package name.
 
         Args:
-            package_name: Package name to use to find process PID.
+            package_name: Package name to use to find process PIDs.
 
         Returns:
-            PID of the process with the specified package name if it exists or None.
+            PIDs of the processes with the specified package name. Empty if none exist.
         """
         result = self.device.shell(("pidof", package_name))
-        return int(result.output) if result and result.exit_code == 0 else None
+        if not result or result.exit_code != 0:
+            return ()
+        return tuple(int(pid) for pid in result.output.split())
 
     def install(self, apk: Path) -> str:
         """Install APK on the connected device, grant R/W permissions to /sdcard and

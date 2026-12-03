@@ -148,14 +148,17 @@ def test_adb_session_get_pid(mocker):
             if shell_cmd[0] == "pidof":
                 if shell_cmd[1] == "org.test.preinstalled":
                     return ADBResult(0, "1337")
+                if shell_cmd[1] == "org.test.multi":
+                    return ADBResult(0, "1337 1338")
                 return ADBResult(1, "")
         raise AssertionError(f"unexpected command {cmd!r}")
 
     device = ADBDevice(mocker.Mock(spec_set=ADBWrapper), "fake-serial")
     device.adb.call.side_effect = fake_call
     session = ADBSession(device)
-    assert session.get_pid("org.test.unknown") is None
-    assert session.get_pid("org.test.preinstalled") == 1337
+    assert not session.get_pid("org.test.unknown")
+    assert session.get_pid("org.test.preinstalled") == (1337,)
+    assert session.get_pid("org.test.multi") == (1337, 1338)
 
 
 def test_adb_session_is_installed(mocker):
