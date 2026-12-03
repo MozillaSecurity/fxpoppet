@@ -97,7 +97,7 @@ def test_adb_process_failed_bootstrap(mocker):
     fake_session = mocker.Mock(spec_set=ADBSession)
     fake_session.collect_logs.return_value = ""
     fake_session.listdir.return_value = ()
-    fake_session.get_pid.return_value = None
+    fake_session.get_pid.return_value = ()
     fake_session.reverse.return_value = False
     with (
         ADBProcess("org.mozilla.fenix", fake_session) as proc,
@@ -140,7 +140,7 @@ def test_adb_process_launch(mocker, env):
     fake_session = mocker.Mock(spec_set=ADBSession)
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
-    fake_session.get_pid.side_effect = (None, 1337)
+    fake_session.get_pid.side_effect = ((), (1337,))
     fake_session.listdir.return_value = ()
     with ADBProcess("org.mozilla.geckoview_example", fake_session) as proc:
         assert not proc.is_running()
@@ -159,6 +159,25 @@ def test_adb_process_launch(mocker, env):
     assert fake_bs.return_value.close.call_count == 1
 
 
+def test_adb_process_launch_multiple_pids(mocker):
+    """test ADBProcess.launch() with multiple processes found"""
+    mocker.patch("fxpoppet.adb_process.sleep", autospec=True)
+    mocker.patch("fxpoppet.adb_process.time", side_effect=range(100))
+    fake_bs = mocker.patch("fxpoppet.adb_process.Bootstrapper", autospec=True).create
+    fake_bs.return_value.location = "http://localhost"
+    fake_bs.return_value.port.return_value = 1234
+    fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
+    fake_session.collect_logs.return_value = ""
+    fake_session.get_pid.side_effect = ((), (1337, 1338))
+    fake_session.listdir.return_value = ()
+    with (
+        ADBProcess("org.mozilla.geckoview_example", fake_session) as proc,
+        raises(ADBLaunchError, match="Multiple processes found"),
+    ):
+        proc.launch("fake.url", prefs_js=None)
+
+
 def test_adb_process_launch_process_launch_failure(mocker):
     """test ADBProcess.launch() process launch failure"""
     mocker.patch("fxpoppet.adb_process.sleep", autospec=True)
@@ -175,7 +194,7 @@ def test_adb_process_launch_process_launch_failure(mocker):
         ADBResult(0, ""),
     )
     fake_session.collect_logs.return_value = ""
-    fake_session.get_pid.return_value = None
+    fake_session.get_pid.return_value = ()
     fake_session.listdir.return_value = ()
     with (
         ADBProcess("org.mozilla.geckoview_example", fake_session) as proc,
@@ -197,7 +216,7 @@ def test_adb_process_launch_failure_during_boot(mocker):
     fake_session = mocker.Mock(spec_set=ADBSession)
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
-    fake_session.get_pid.side_effect = (None, 1234)
+    fake_session.get_pid.side_effect = ((), (1234,))
     fake_session.listdir.return_value = ()
     with (
         ADBProcess("org.mozilla.geckoview_example", fake_session) as proc,
@@ -218,7 +237,7 @@ def test_adb_process_launch_upload_prefs_failure(mocker):
     fake_session.device.shell.return_value = ADBResult(0, "")
     fake_session.push.return_value = False
     fake_session.collect_logs.return_value = ""
-    fake_session.get_pid.return_value = None
+    fake_session.get_pid.return_value = ()
     fake_session.listdir.return_value = ()
     with (
         ADBProcess("org.mozilla.geckoview_example", fake_session) as proc,
@@ -236,7 +255,7 @@ def test_adb_process_wait_on_files(mocker):
     fake_session = mocker.Mock(spec_set=ADBSession)
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
-    fake_session.get_pid.side_effect = (None, 1337)
+    fake_session.get_pid.side_effect = ((), (1337,))
     fake_session.open_files.return_value = ((1, "some_file"),)
     fake_session.listdir.return_value = ()
     fake_session.realpath.side_effect = str.strip

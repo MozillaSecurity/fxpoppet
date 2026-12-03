@@ -288,7 +288,7 @@ class ADBProcess:
             raise ADBLaunchError(f"Unsupported package '{self._package}'")
 
         # check app is not previously running
-        if self._session.get_pid(self._package) is not None:
+        if self._session.get_pid(self._package):
             raise ADBLaunchError(f"'{self._package}' is already running")
 
         # load prefs from prefs.js
@@ -373,10 +373,14 @@ class ADBProcess:
             result = self._session.device.shell(cmd, timeout=launch_timeout)
             if result is None or "Status: ok" not in result.output:
                 raise ADBLaunchError(f"Could not launch '{self._package}'")
-            pid = self._session.get_pid(self._package)
-            if pid is None:
+            pids = self._session.get_pid(self._package)
+            if not pids:
                 raise ADBLaunchError(f"Could not launch '{self._package}'")
-            self._pid = pid
+            if len(pids) > 1:
+                raise ADBLaunchError(
+                    f"Multiple processes found for '{self._package}': {pids}"
+                )
+            self._pid = pids[0]
             try:
                 bootstrapper.wait(self.is_healthy, url=url)
             except LaunchError as exc:
