@@ -8,8 +8,10 @@ from pytest import mark, raises
 from fxpoppet.emulator.android import (
     EMULATOR_PORT_MAX,
     EMULATOR_PORT_MIN,
+    EXE_SUFFIX,
     AndroidEmulator,
     AndroidEmulatorError,
+    emulator_installed,
     main,
 )
 
@@ -89,3 +91,27 @@ def test_emulator_main_shutdown(mocker, wait_effect, kills):
     assert emu.cleanup.call_count == 1
     assert emu_cls.create_avd.call_args[0][0] == "x86.4321.5554"
     emu_cls.remove_avd.assert_called_once_with("x86.4321.5554")
+
+
+@mark.parametrize("use_default", [False, True])
+def test_emulator_installed(mocker, tmp_path, use_default):
+    """test emulator_installed()"""
+    if use_default:
+        # check the default SDK root (PATHS.sdk_root)
+        paths = mocker.patch("fxpoppet.emulator.android.PATHS", autospec=True)
+        paths.sdk_root = tmp_path
+        sdk_root = None
+    else:
+        sdk_root = tmp_path
+    assert not emulator_installed(sdk_root)
+    (tmp_path / "emulator").mkdir()
+    (tmp_path / "emulator" / f"emulator{EXE_SUFFIX}").touch()
+    (tmp_path / "emulator" / f"mksdcard{EXE_SUFFIX}").touch()
+    (tmp_path / "platform-tools").mkdir()
+    (tmp_path / "platform-tools" / f"adb{EXE_SUFFIX}").touch()
+    assert not emulator_installed(sdk_root)
+    mocker.patch("fxpoppet.emulator.android.SYS_IMG", "android-test")
+    (tmp_path / "system-images" / "android-test" / "default" / "x86_64").mkdir(
+        parents=True
+    )
+    assert emulator_installed(sdk_root)

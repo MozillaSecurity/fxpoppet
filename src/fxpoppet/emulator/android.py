@@ -197,6 +197,26 @@ class AndroidPaths:
 PATHS = AndroidPaths(avd_home=WORKING_DIR / "avd")
 
 
+def emulator_installed(sdk_root: Path | None = None) -> bool:
+    """Check if the Android emulator and required SDK components are installed.
+
+    Args:
+        sdk_root: Android SDK root to check. Defaults to PATHS.sdk_root.
+
+    Returns:
+        True if the required components are installed otherwise False.
+    """
+    if sdk_root is None:
+        sdk_root = PATHS.sdk_root
+    required = (
+        sdk_root / "emulator" / f"emulator{EXE_SUFFIX}",
+        sdk_root / "emulator" / f"mksdcard{EXE_SUFFIX}",
+        sdk_root / "platform-tools" / f"adb{EXE_SUFFIX}",
+        sdk_root / "system-images" / SYS_IMG / "default" / "x86_64",
+    )
+    return all(entry.exists() for entry in required)
+
+
 class AndroidSDKRepo:
     """Android SDK repository"""
 
