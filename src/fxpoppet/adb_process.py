@@ -156,14 +156,23 @@ class ADBProcess:
             return
         try:
             crash_reports = tuple(self.find_crashreports())
+            asan_pids = self._session.asan_report_pids()
             # set reason code
-            if crash_reports:
+            if crash_reports or asan_pids:
                 self.reason = Reason.ALERT
-                self.wait_on_files(crash_reports)
             elif self.is_running():
                 self.reason = Reason.CLOSED
             else:
                 self.reason = Reason.EXITED
+            if crash_reports:
+                self.wait_on_files(crash_reports)
+            # wait for ASan reports still being written to finish before force stop
+            if asan_pids:
+                wait_end = time() + 10
+                while any(self._session.process_exists(x) for x in asan_pids):
+                    if wait_end <= time():
+                        break
+                    sleep(0.25)
             self._terminate()
             self.wait()
             self._process_logs(crash_reports)
@@ -236,7 +245,9 @@ class ADBProcess:
         """
         if not self.is_running():
             return False
-        return not any(self.find_crashreports())
+        return (
+            not any(self.find_crashreports()) and not self._session.asan_report_pids()
+        )
 
     def is_running(self) -> bool:
         """Check if the browser is running.

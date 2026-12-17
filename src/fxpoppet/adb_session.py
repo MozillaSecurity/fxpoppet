@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import suppress
 from dataclasses import dataclass
 from logging import getLogger
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Mapping
 
 LOG = getLogger(__name__)
+RE_ASAN_REPORT = re.compile(r"==(\d+)==ERROR: AddressSanitizer")
 
 __author__ = "Tyson Smith"
 __credits__ = ["Tyson Smith", "Jesse Schwartzentruber"]
@@ -44,7 +46,7 @@ class ADBSessionError(Exception):
     """Operation failed unexpectedly or session state is invalid"""
 
 
-class ADBSession:
+class ADBSession:  # pylint: disable=too-many-public-methods
     """Remote Android device session management.
 
     Attributes:
@@ -177,6 +179,21 @@ class ADBSession:
             cmd.append(f"--pid={pid}")
         result = self.device.call(cmd)
         return result.output if result and result.exit_code == 0 else None
+
+    def asan_report_pids(self) -> set[int]:
+        """Find the PIDs of processes that have reported an ASan error in logcat.
+
+        Args:
+            None
+
+        Returns:
+            PIDs (from the '==PID==' token in the report) with ASan errors found
+            in logcat otherwise an empty set.
+        """
+        result = self.device.call(("logcat", "-d", "-e", "ERROR: AddressSanitizer"))
+        if result is None or result.exit_code != 0:
+            return set()
+        return {int(x) for x in RE_ASAN_REPORT.findall(result.output)}
 
     @classmethod
     def connect(

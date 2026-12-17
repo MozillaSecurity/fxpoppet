@@ -266,6 +266,41 @@ def test_adb_session_collect_logs(mocker):
     assert session.collect_logs() is None
 
 
+def test_adb_session_asan_report_pids(mocker):
+    """test ADBSession.asan_report_pids()"""
+
+    def fake_call(cmd, **_kw):
+        assert cmd
+        if cmd[0] == "logcat":
+            assert cmd == ("logcat", "-d", "-e", "ERROR: AddressSanitizer")
+            return ADBResult(
+                0,
+                "07-27 12:10:15.414  1111  1111 E fake log"
+                " ==1234==ERROR: AddressSanitizer: heap-use-after-free\n"
+                "07-27 12:10:15.430  1111  1111 E fake log"
+                " ==1234==ERROR: AddressSanitizer: other\n"
+                "07-27 12:10:15.442  1111  1111 E fake log"
+                " ==5678==ERROR: AddressSanitizer: fake\n"
+                "07-27 12:10:15.505  1111  1111 I fake log not a match\n",
+            )
+        raise AssertionError(f"unexpected command {cmd!r}")
+
+    device = ADBDevice(mocker.Mock(spec_set=ADBWrapper), "fake-serial")
+    device.adb.call.side_effect = fake_call
+    session = ADBSession(device)
+    # test matching lines
+    assert session.asan_report_pids() == {1234, 5678}
+    # test no matches
+    device.adb.call.side_effect = None
+    device.adb.call.return_value = ADBResult(0, "07-27 12:10:15.505 I fake log\n")
+    assert session.asan_report_pids() == set()
+    # test failed call
+    device.adb.call.return_value = ADBResult(1, "==1234==ERROR: AddressSanitizer")
+    assert session.asan_report_pids() == set()
+    device.adb.call.return_value = None
+    assert session.asan_report_pids() == set()
+
+
 def test_adb_session_open_files(mocker):
     """test ADBSession.open_files()"""
 
