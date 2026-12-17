@@ -181,6 +181,9 @@ class ADBProcess:
             # remove remote config yaml
             cfg_file = str(DEVICE_TMP / f"{self._package}-geckoview-config.yaml")
             self._session.device.shell(("rm", "-rf", cfg_file))
+            # remove remote sanitizer options
+            asan_opts = str(DEVICE_TMP / "asan.options.gecko")
+            self._session.device.shell(("rm", "-f", asan_opts))
             # TODO: this should be temporary until ASAN_OPTIONS=log_file is working
             if self.logs and (self.logs / "log_asan.txt").is_file():
                 self.reason = Reason.ALERT
