@@ -71,6 +71,9 @@ def test_adb_process_close(mocker):
         assert proc.reason == Reason.ALERT
         assert proc.profile is None
         assert proc.logs is not None
+        fake_session.device.shell.assert_any_call(
+            ("rm", "-f", "/data/local/tmp/asan.options.gecko")
+        )
 
 
 def test_adb_process_is_healthy_asan(mocker):
@@ -243,6 +246,7 @@ def test_adb_process_launch_process_launch_failure(mocker):
     fake_session.device.shell.side_effect = (
         ADBResult(0, ""),
         ADBResult(1, ""),
+        ADBResult(0, ""),
         ADBResult(0, ""),
         ADBResult(0, ""),
         ADBResult(0, ""),

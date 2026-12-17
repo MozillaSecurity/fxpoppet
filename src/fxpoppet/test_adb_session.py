@@ -720,6 +720,9 @@ def test_adb_session_sanitizer_options(mocker):
     device = mocker.Mock(spec_set=ADBDevice)
     session = ADBSession(device)
     session.sanitizer_options("asan", {"a": "1", "b": "2"})
+    device.shell.assert_called_once_with(
+        ("rm", "-f", "/data/local/tmp/asan.options.gecko")
+    )
 
 
 def test_adb_session_install_file(mocker):

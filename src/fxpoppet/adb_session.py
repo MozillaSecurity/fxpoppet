@@ -506,7 +506,7 @@ class ADBSession:  # pylint: disable=too-many-public-methods
         """
         prefix = prefix.lower()
         assert prefix == "asan", "only ASan is supported atm"
-        self.device.shell(("rm", "-f", f"{prefix}.options.gecko"))
+        self.device.shell(("rm", "-f", str(DEVICE_TMP / f"{prefix}.options.gecko")))
         # TODO: use common temp dir
         with TemporaryDirectory(prefix="sanopts_") as working_path:
             optfile = Path(working_path) / (f"{prefix}.options.gecko")
