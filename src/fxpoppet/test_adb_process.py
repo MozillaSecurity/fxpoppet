@@ -46,6 +46,7 @@ def test_adb_process_is_running(mocker, process_exists, result):
     """test ADBProcess.is_running()"""
     test_pkg = "org.test.preinstalled"
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.process_exists.side_effect = process_exists
     fake_session.collect_logs.return_value = ""
     with ADBProcess(test_pkg, fake_session) as proc:
@@ -58,6 +59,7 @@ def test_adb_process_is_running(mocker, process_exists, result):
 def test_adb_process_close(mocker):
     """test ADBProcess.close()"""
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.listdir.return_value = [PurePosixPath("fake.dmp")]
     fake_session.collect_logs.return_value = "log output..."
     fake_session.open_files.return_value = ()
@@ -71,6 +73,52 @@ def test_adb_process_close(mocker):
         assert proc.logs is not None
 
 
+def test_adb_process_is_healthy_asan(mocker):
+    """test ADBProcess.is_healthy() with ASan reports"""
+    fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = {1234}
+    fake_session.collect_logs.return_value = ""
+    fake_session.process_exists.return_value = True
+    with ADBProcess("org.test.app", fake_session) as proc:
+        proc._pid = 1234
+        proc.reason = None
+        assert not proc.is_healthy()
+        fake_session.asan_report_pids.return_value = set()
+        assert proc.is_healthy()
+
+
+@mark.parametrize(
+    "process_exists, sleeps",
+    [
+        # reporting process already exited
+        ((False, False), 0),
+        # reporting process exits while writing the report
+        ((True, False, False), 1),
+        # reporting process never exits (timeout)
+        ((True,) * 10, 1),
+    ],
+)
+def test_adb_process_close_asan(mocker, process_exists, sleeps):
+    """test ADBProcess.close() with only ASan reports"""
+    fake_sleep = mocker.patch("fxpoppet.adb_process.sleep", autospec=True)
+    mocker.patch("fxpoppet.adb_process.time", autospec=True, side_effect=(0, 0, 11))
+    fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = {1234}
+    fake_session.collect_logs.return_value = "log output..."
+    fake_session.listdir.return_value = ()
+    fake_session.process_exists.side_effect = process_exists
+    with ADBProcess("org.test.app", fake_session) as proc:
+        # pretend we launched
+        proc._pid = 1337
+        proc.reason = None
+        proc.profile = PurePosixPath("on_device_profile")
+        proc.close()
+        assert proc.reason == Reason.ALERT
+        fake_session.process_exists.assert_any_call(1234)
+        assert fake_sleep.call_count == sleeps
+        fake_session.device.shell.assert_any_call(("am", "force-stop", "org.test.app"))
+
+
 def test_adb_process_missing_package(mocker):
     """test creating device with unknown package"""
     fake_session = mocker.Mock(spec_set=ADBSession)
@@ -82,6 +130,7 @@ def test_adb_process_missing_package(mocker):
 def test_adb_process_unsupported_app(mocker):
     """test ADBProcess.launch() unsupported app"""
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.collect_logs.return_value = ""
     with (
         ADBProcess("org.some.app", fake_session) as proc,
@@ -95,6 +144,7 @@ def test_adb_process_failed_bootstrap(mocker):
     mocker.patch("fxpoppet.adb_process.Bootstrapper", autospec=True)
     mocker.patch("fxpoppet.adb_process.sleep", autospec=True)
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.collect_logs.return_value = ""
     fake_session.listdir.return_value = ()
     fake_session.get_pid.return_value = ()
@@ -109,6 +159,7 @@ def test_adb_process_failed_bootstrap(mocker):
 def test_adb_process_package_already_running(mocker):
     """test ADBProcess.launch() package is running (bad state)"""
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.device.call.return_value = (1, "")
     fake_session.collect_logs.return_value = ""
     fake_session.listdir.return_value = ()
@@ -138,6 +189,7 @@ def test_adb_process_launch(mocker, env):
     fake_bs.return_value.location = "http://localhost"
     fake_bs.return_value.port.return_value = 1234
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
     fake_session.get_pid.side_effect = ((), (1337,))
@@ -167,6 +219,7 @@ def test_adb_process_launch_multiple_pids(mocker):
     fake_bs.return_value.location = "http://localhost"
     fake_bs.return_value.port.return_value = 1234
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
     fake_session.get_pid.side_effect = ((), (1337, 1338))
@@ -186,6 +239,7 @@ def test_adb_process_launch_process_launch_failure(mocker):
     fake_bs.return_value.location = "http://localhost"
     fake_bs.return_value.port.return_value = 1234
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.device.shell.side_effect = (
         ADBResult(0, ""),
         ADBResult(1, ""),
@@ -214,6 +268,7 @@ def test_adb_process_launch_failure_during_boot(mocker):
     fake_bs.return_value.port.return_value = 1234
     fake_bs.return_value.wait.side_effect = BrowserTerminatedError("launch failure")
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
     fake_session.get_pid.side_effect = ((), (1234,))
@@ -234,6 +289,7 @@ def test_adb_process_launch_upload_prefs_failure(mocker):
     fake_bs.return_value.location = "http://localhost"
     fake_bs.return_value.port.return_value = 1234
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.device.shell.return_value = ADBResult(0, "")
     fake_session.push.return_value = False
     fake_session.collect_logs.return_value = ""
@@ -253,6 +309,7 @@ def test_adb_process_wait_on_files(mocker):
     fake_bs = mocker.patch("fxpoppet.adb_process.Bootstrapper", autospec=True).create
     fake_bs.return_value.location = "http://localhost"
     fake_session = mocker.Mock(spec_set=ADBSession)
+    fake_session.asan_report_pids.return_value = set()
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
     fake_session.get_pid.side_effect = ((), (1337,))
