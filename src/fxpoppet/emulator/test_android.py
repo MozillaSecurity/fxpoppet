@@ -115,3 +115,88 @@ def test_emulator_installed(mocker, tmp_path, use_default):
         parents=True
     )
     assert emulator_installed(sdk_root)
+
+
+def _mock_emulator_paths(mocker, tmp_path):
+    """Point PATHS and temp dirs at tmp_path so no real SDK or AVD dirs are used."""
+    paths = mocker.patch("fxpoppet.emulator.android.PATHS", autospec=True)
+    paths.sdk_root = tmp_path / "sdk"
+    paths.avd_home = tmp_path / "avd"
+    mocker.patch(
+        "fxpoppet.emulator.android.gettempdir", return_value=str(tmp_path / "tmp")
+    )
+    return paths
+
+
+def _mock_emulator_launch(mocker, tmp_path):
+    """Mock the emulator subprocess and boot wait, returning the Popen mock."""
+    _mock_emulator_paths(mocker, tmp_path)
+    mocker.patch.object(AndroidEmulator, "boot_wait")
+    return mocker.patch("fxpoppet.emulator.android.Popen")
+
+
+@mark.parametrize(
+    "kwargs, expected",
+    [
+        # default GPU mode
+        ({}, "swiftshader"),
+        # explicit GPU mode
+        ({"gpu_mode": "host"}, "host"),
+    ],
+)
+def test_create_avd_gpu_mode(mocker, tmp_path, kwargs, expected):
+    """test AndroidEmulator.create_avd() writes hw.gpu.mode"""
+    paths = _mock_emulator_paths(mocker, tmp_path)
+    (paths.sdk_root / "emulator").mkdir(parents=True)
+    (paths.sdk_root / "emulator" / f"mksdcard{EXE_SUFFIX}").touch()
+    mocker.patch("fxpoppet.emulator.android.check_output")
+    mocker.patch("fxpoppet.emulator.android.copy")
+    AndroidEmulator.create_avd("test-avd", **kwargs)
+    cfg = (paths.avd_home / "test-avd.avd" / "config.ini").read_text().splitlines()
+    assert f"hw.gpu.mode={expected}" in cfg
+
+
+@mark.parametrize("gpu_mode", [None, "host", "swiftshader"])
+def test_emulator_launch_gpu_args(mocker, tmp_path, gpu_mode):
+    """test AndroidEmulator launch args include -gpu only when gpu_mode is set"""
+    popen = _mock_emulator_launch(mocker, tmp_path)
+    AndroidEmulator(gpu_mode=gpu_mode)
+    args = popen.call_args[0][0]
+    if gpu_mode is None:
+        assert "-gpu" not in args
+    else:
+        assert args[args.index("-gpu") + 1] == gpu_mode
+
+
+@mark.parametrize("gpu_mode", [None, "host"])
+def test_emulator_relaunch_gpu_mode(mocker, tmp_path, gpu_mode):
+    """test AndroidEmulator.relaunch() preserves gpu_mode"""
+    _mock_emulator_launch(mocker, tmp_path)
+    emu = AndroidEmulator(gpu_mode=gpu_mode)
+    assert emu.relaunch().gpu_mode == gpu_mode
+
+
+@mark.parametrize(
+    "argv, expected",
+    [
+        # default GPU mode is passed to both create_avd() and the emulator
+        (["--skip-dl"], "swiftshader"),
+        # explicit GPU mode is passed through
+        (["--skip-dl", "--gpu", "host"], "host"),
+    ],
+)
+def test_emulator_main_gpu_mode(mocker, argv, expected):
+    """test emulator main() passes the GPU mode to create_avd() and AndroidEmulator"""
+    emu_cls = mocker.patch("fxpoppet.emulator.android.AndroidEmulator", autospec=True)
+    emu_cls.search_free_ports.return_value = 5554
+    mocker.patch("fxpoppet.emulator.android.getpid", return_value=4321)
+    emu = emu_cls.return_value
+    emu.system_version.return_value = None
+    emu.cpu_count.return_value = None
+    emu.memory_usage.return_value = None
+    emu.disk_usage.return_value = None
+    emu.poll.return_value = None
+    emu.wait.side_effect = (KeyboardInterrupt, 0)
+    main(argv)
+    assert emu_cls.create_avd.call_args.kwargs["gpu_mode"] == expected
+    assert emu_cls.call_args.kwargs["gpu_mode"] == expected

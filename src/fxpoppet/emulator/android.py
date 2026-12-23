@@ -53,6 +53,8 @@ MANIFEST_NS = {
 }
 SD_IMG = "sdcard.img"
 SD_IMG_FIRSTBOOT = f"{SD_IMG}.firstboot"
+GPU_MODES = ("auto", "host", "lavapipe", "software", "swangle", "swiftshader")
+DEFAULT_GPU_MODE = "swiftshader"
 SYS_IMG = "android-37.0"
 EMULATOR_PORT_MIN = 5554
 EMULATOR_PORT_MAX = 5682
@@ -397,6 +399,7 @@ class AndroidEmulator:
         "emu",
         "emulator_output",
         "env",
+        "gpu_mode",
         "headless",
         "pid",
         "port",
@@ -418,6 +421,7 @@ class AndroidEmulator:
         verbose: bool = False,
         boot_timeout: int = 300,
         emulator_output: bool = False,
+        gpu_mode: str | None = None,
     ) -> None:
         """Create an AndroidEmulator object.
 
@@ -433,6 +437,8 @@ class AndroidEmulator:
             verbose: Enable verbose logging.
             boot_timeout: Time to wait for Android to boot in the emulator.
             emulator_output: Display output from the emulator console.
+            gpu_mode: GPU mode passed to the emulator (-gpu). If None, the
+                      setting from the AVD is used.
         """
         self.avd_name = avd_name
         self.env = dict(env or {})
@@ -443,6 +449,7 @@ class AndroidEmulator:
         self.verbose = verbose
         self.boot_timeout = boot_timeout
         self.emulator_output = emulator_output
+        self.gpu_mode = gpu_mode
 
         assert not headless or not xvfb, "Xvfb and headless are mutually exclusive"
 
@@ -456,6 +463,9 @@ class AndroidEmulator:
         args.extend(("-selinux", "permissive"))
         # suppress warning dialog when running under nested virtualization
         args.append("-no-nested-warnings")
+
+        if self.gpu_mode is not None:
+            args.extend(("-gpu", self.gpu_mode))
 
         if self.headless:
             args.append("-no-window")
@@ -697,6 +707,7 @@ class AndroidEmulator:
             verbose=self.verbose,
             boot_timeout=self.boot_timeout,
             emulator_output=self.emulator_output,
+            gpu_mode=self.gpu_mode,
         )
 
     @staticmethod
@@ -875,7 +886,7 @@ class AndroidEmulator:
         avd_name: str,
         sdcard_size: int = 500,
         cpu_cores: int = 4,
-        gpu_mode: str = "auto",
+        gpu_mode: str = DEFAULT_GPU_MODE,
     ) -> None:
         """Create an Android emulator machine definition (AVD).
 
@@ -1006,8 +1017,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     aparser.add_argument(
         "--gpu",
-        choices=("auto", "host", "lavapipe", "swiftshader_indirect", "guest"),
-        default="auto",
+        choices=GPU_MODES,
+        default=DEFAULT_GPU_MODE,
         help="Emulator GPU mode (default: %(default)s)",
     )
     disp_group = aparser.add_mutually_exclusive_group()
@@ -1068,6 +1079,7 @@ def main(argv: list[str] | None = None) -> None:
                 headless=args.headless,
                 xvfb=args.xvfb,
                 emulator_output=args.emulator_output,
+                gpu_mode=args.gpu,
             )
             LOG.info("Android emulator is running as 'emulator-%d'", port)
             version = emu.system_version()
