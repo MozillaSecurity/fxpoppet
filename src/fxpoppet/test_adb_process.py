@@ -46,7 +46,7 @@ def test_adb_process_is_running(mocker, process_exists, result):
     """test ADBProcess.is_running()"""
     test_pkg = "org.test.preinstalled"
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.process_exists.side_effect = process_exists
     fake_session.collect_logs.return_value = ""
     with ADBProcess(test_pkg, fake_session) as proc:
@@ -59,7 +59,7 @@ def test_adb_process_is_running(mocker, process_exists, result):
 def test_adb_process_close(mocker):
     """test ADBProcess.close()"""
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.listdir.return_value = [PurePosixPath("fake.dmp")]
     fake_session.collect_logs.return_value = "log output..."
     fake_session.open_files.return_value = ()
@@ -79,14 +79,14 @@ def test_adb_process_close(mocker):
 def test_adb_process_is_healthy_asan(mocker):
     """test ADBProcess.is_healthy() with ASan reports"""
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = {1234}
+    fake_session.sanitizer_report_pids.return_value = {1234}
     fake_session.collect_logs.return_value = ""
     fake_session.process_exists.return_value = True
     with ADBProcess("org.test.app", fake_session) as proc:
         proc._pid = 1234
         proc.reason = None
         assert not proc.is_healthy()
-        fake_session.asan_report_pids.return_value = set()
+        fake_session.sanitizer_report_pids.return_value = set()
         assert proc.is_healthy()
 
 
@@ -106,7 +106,7 @@ def test_adb_process_close_asan(mocker, process_exists, sleeps):
     fake_sleep = mocker.patch("fxpoppet.adb_process.sleep", autospec=True)
     mocker.patch("fxpoppet.adb_process.time", autospec=True, side_effect=(0, 0, 11))
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = {1234}
+    fake_session.sanitizer_report_pids.return_value = {1234}
     fake_session.collect_logs.return_value = "log output..."
     fake_session.listdir.return_value = ()
     fake_session.process_exists.side_effect = process_exists
@@ -122,6 +122,49 @@ def test_adb_process_close_asan(mocker, process_exists, sleeps):
         fake_session.device.shell.assert_any_call(("am", "force-stop", "org.test.app"))
 
 
+def test_adb_process_close_ubsan(mocker, monkeypatch):
+    """test ADBProcess.close() with a UBSan report in logcat"""
+    # ensure host environment does not affect the test (no symbolization)
+    monkeypatch.delenv("LLVM_SYMBOLIZER_PATH", raising=False)
+    monkeypatch.delenv("ASAN_SYMBOLIZER_PATH", raising=False)
+    mocker.patch("fxpoppet.adb_process.which", autospec=True, return_value=None)
+    fake_session = mocker.Mock(spec_set=ADBSession)
+    # report PID is the logcat PID column of the wrap.sh relay (not the TID)
+    fake_session.sanitizer_report_pids.return_value = {4321}
+    fake_session.collect_logs.return_value = (
+        "12-24 12:10:15.900  4321  4330 I wrap.sh : noise before the report\n"
+        "12-24 12:10:16.000  4321  4330 I wrap.sh : ../../../widget/android/"
+        "nsAppShell.cpp:455:26: runtime error: index 4 out of bounds for type"
+        " 'int[4]'\n"
+        "12-24 12:10:16.001  4321  4330 I wrap.sh :     #0 0x72dde0d3da68  "
+        "(/data/app/~~X==/pkg-Y==/lib/x86_64/libxul.so+0x13527a68)\n"
+        # different thread, should not be included in log_asan.txt
+        "12-24 12:10:16.002  4321  4331 E wrap.sh : other thread\n"
+        "12-24 12:10:16.003  4321  4330 I wrap.sh : SUMMARY: "
+        "UndefinedBehaviorSanitizer: undefined-behavior"
+        " ../../../widget/android/nsAppShell.cpp:455:26\n"
+        "12-24 12:10:16.004  4321  4330 I wrap.sh : wrap.sh terminated by signal 6\n"
+    )
+    fake_session.listdir.return_value = ()
+    fake_session.process_exists.return_value = False
+    with ADBProcess("org.test.app", fake_session) as proc:
+        # pretend we launched
+        proc._pid = 1337
+        proc.reason = None
+        proc.close()
+        assert proc.reason == Reason.ALERT
+        assert proc.logs is not None
+        assert (proc.logs / "log_asan.txt").read_text() == (
+            "../../../widget/android/nsAppShell.cpp:455:26: runtime error: index 4"
+            " out of bounds for type 'int[4]'\n"
+            "    #0 0x72dde0d3da68  (/data/app/~~X==/pkg-Y==/lib/x86_64/libxul.so"
+            "+0x13527a68)\n"
+            "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior"
+            " ../../../widget/android/nsAppShell.cpp:455:26\n"
+            "wrap.sh terminated by signal 6\n"
+        )
+
+
 def test_adb_process_missing_package(mocker):
     """test creating device with unknown package"""
     fake_session = mocker.Mock(spec_set=ADBSession)
@@ -133,7 +176,7 @@ def test_adb_process_missing_package(mocker):
 def test_adb_process_unsupported_app(mocker):
     """test ADBProcess.launch() unsupported app"""
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.collect_logs.return_value = ""
     with (
         ADBProcess("org.some.app", fake_session) as proc,
@@ -147,7 +190,7 @@ def test_adb_process_failed_bootstrap(mocker):
     mocker.patch("fxpoppet.adb_process.Bootstrapper", autospec=True)
     mocker.patch("fxpoppet.adb_process.sleep", autospec=True)
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.collect_logs.return_value = ""
     fake_session.listdir.return_value = ()
     fake_session.get_pid.return_value = ()
@@ -162,7 +205,7 @@ def test_adb_process_failed_bootstrap(mocker):
 def test_adb_process_package_already_running(mocker):
     """test ADBProcess.launch() package is running (bad state)"""
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.device.call.return_value = (1, "")
     fake_session.collect_logs.return_value = ""
     fake_session.listdir.return_value = ()
@@ -192,7 +235,7 @@ def test_adb_process_launch(mocker, env):
     fake_bs.return_value.location = "http://localhost"
     fake_bs.return_value.port.return_value = 1234
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
     fake_session.get_pid.side_effect = ((), (1337,))
@@ -222,7 +265,7 @@ def test_adb_process_launch_multiple_pids(mocker):
     fake_bs.return_value.location = "http://localhost"
     fake_bs.return_value.port.return_value = 1234
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
     fake_session.get_pid.side_effect = ((), (1337, 1338))
@@ -242,7 +285,7 @@ def test_adb_process_launch_process_launch_failure(mocker):
     fake_bs.return_value.location = "http://localhost"
     fake_bs.return_value.port.return_value = 1234
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.device.shell.side_effect = (
         ADBResult(0, ""),
         ADBResult(1, ""),
@@ -272,7 +315,7 @@ def test_adb_process_launch_failure_during_boot(mocker):
     fake_bs.return_value.port.return_value = 1234
     fake_bs.return_value.wait.side_effect = BrowserTerminatedError("launch failure")
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
     fake_session.get_pid.side_effect = ((), (1234,))
@@ -293,7 +336,7 @@ def test_adb_process_launch_upload_prefs_failure(mocker):
     fake_bs.return_value.location = "http://localhost"
     fake_bs.return_value.port.return_value = 1234
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.device.shell.return_value = ADBResult(0, "")
     fake_session.push.return_value = False
     fake_session.collect_logs.return_value = ""
@@ -313,7 +356,7 @@ def test_adb_process_wait_on_files(mocker):
     fake_bs = mocker.patch("fxpoppet.adb_process.Bootstrapper", autospec=True).create
     fake_bs.return_value.location = "http://localhost"
     fake_session = mocker.Mock(spec_set=ADBSession)
-    fake_session.asan_report_pids.return_value = set()
+    fake_session.sanitizer_report_pids.return_value = set()
     fake_session.device.shell.return_value = ADBResult(0, "Status: ok")
     fake_session.collect_logs.return_value = ""
     fake_session.get_pid.side_effect = ((), (1337,))
@@ -540,6 +583,49 @@ def test_adb_process_split_logcat_asan(tmp_path):
     )
 
 
+def test_adb_process_split_logcat_ubsan(tmp_path):
+    """test ADBProcess._split_logcat() UBSan log extraction"""
+    log_path = tmp_path / "logs"
+    log_path.mkdir()
+    (log_path / "log_logcat.txt").write_text(
+        # noise from the UBSan thread before the report is skipped
+        "12-24 12:10:15.900  4321  4330 I wrap.sh : noise before the report\n"
+        "12-24 12:10:16.000  4321  4330 I wrap.sh : ../../../widget/android/"
+        "nsAppShell.cpp:455:26: runtime error: index 4 out of bounds for type"
+        " 'int[4]'\n"
+        "12-24 12:10:16.001  4321  4330 I wrap.sh :     #0 0x72dde0d3da68  "
+        "(/data/app/~~X==/pkg-Y==/lib/x86_64/libxul.so+0x13527a68)\n"
+        # different thread (message contains the report TID), should not be included
+        "12-24 12:10:16.002  4321  4331 E wrap.sh : other thread 4330\n"
+        # later report from a different thread, first report wins
+        "12-24 12:10:16.005  4321  4331 I wrap.sh : ../../other.cpp:9:9: runtime error:"
+        " second report\n"
+    )
+    ADBProcess._split_logcat(log_path, "fake.package")
+    assert (log_path / "log_asan.txt").read_text() == (
+        "../../../widget/android/nsAppShell.cpp:455:26: runtime error: index 4 out of"
+        " bounds for type 'int[4]'\n"
+        "    #0 0x72dde0d3da68  (/data/app/~~X==/pkg-Y==/lib/x86_64/libxul.so"
+        "+0x13527a68)\n"
+    )
+
+
+def test_adb_process_split_logcat_asan_and_ubsan(tmp_path):
+    """test ADBProcess._split_logcat() prefers the ASan report over UBSan"""
+    log_path = tmp_path / "logs"
+    log_path.mkdir()
+    (log_path / "log_logcat.txt").write_text(
+        "12-24 12:10:15.000  4321  4330 I wrap.sh : ../../x.cpp:1:2: runtime error: A\n"
+        "07-27 12:10:16.000  90  92 E GeckoConsole:"
+        " AddressSanitizer: heap-buffer-overflow\n"
+        "07-27 12:10:16.001  90  92 E GeckoConsole: #0 0x1234 in D foo\n"
+    )
+    ADBProcess._split_logcat(log_path, "fake.package")
+    assert (log_path / "log_asan.txt").read_text() == (
+        "AddressSanitizer: heap-buffer-overflow\n#0 0x1234 in D foo\n"
+    )
+
+
 def test_adb_process_symbolize_asan_log(mocker, monkeypatch, tmp_path):
     """test ADBProcess._symbolize_asan_log()"""
     # ensure host environment does not affect the test
@@ -559,6 +645,7 @@ def test_adb_process_symbolize_asan_log(mocker, monkeypatch, tmp_path):
         "    #1 0x7f0002 in func2 (/apex/com.android.art/lib64/libart.so+0x2)\n"
         "    #2 0x7f0003 in func3 (/data/../../etc/passwd+0x3)\n"
         "    #3 0x7f0004 in func4 file.cc:10\n"
+        "    #4 0x7f0005  (/data/app/~~X==/pkg-Y==/lib/x86_64/libc.so+0x5)\n"
     )
     with ADBProcess("org.some.app", fake_session) as proc:
         # symbolize succeeds
@@ -568,11 +655,12 @@ def test_adb_process_symbolize_asan_log(mocker, monkeypatch, tmp_path):
         )
         proc._symbolize_asan_log(log)
         # only the valid absolute paths are pulled
-        assert fake_session.pull.call_count == 2
+        assert fake_session.pull.call_count == 3
         pulled = {call.args[0] for call in fake_session.pull.call_args_list}
         assert pulled == {
             PurePosixPath("/data/app/~~X==/pkg-Y==/lib/x86_64/libxul.so"),
             PurePosixPath("/apex/com.android.art/lib64/libart.so"),
+            PurePosixPath("/data/app/~~X==/pkg-Y==/lib/x86_64/libc.so"),
         }
         assert fake_run.call_count == 1
         assert "-s" in fake_run.call_args.args[0]

@@ -266,13 +266,18 @@ def test_adb_session_collect_logs(mocker):
     assert session.collect_logs() is None
 
 
-def test_adb_session_asan_report_pids(mocker):
-    """test ADBSession.asan_report_pids()"""
+def test_adb_session_sanitizer_report_pids(mocker):
+    """test ADBSession.sanitizer_report_pids()"""
 
     def fake_call(cmd, **_kw):
         assert cmd
         if cmd[0] == "logcat":
-            assert cmd == ("logcat", "-d", "-e", "ERROR: AddressSanitizer")
+            assert cmd == (
+                "logcat",
+                "-d",
+                "-e",
+                "ERROR: AddressSanitizer|: runtime error: ",
+            )
             return ADBResult(
                 0,
                 "07-27 12:10:15.414  1111  1111 E fake log"
@@ -281,6 +286,25 @@ def test_adb_session_asan_report_pids(mocker):
                 " ==1234==ERROR: AddressSanitizer: other\n"
                 "07-27 12:10:15.442  1111  1111 E fake log"
                 " ==5678==ERROR: AddressSanitizer: fake\n"
+                "12-24 12:10:16.000  4321  4330 I wrap.sh : ../../../widget/android/"
+                "nsAppShell.cpp:455:26: runtime error: index 4 out of bounds for type"
+                " 'int[4]'\n"
+                "12-24 12:10:16.001  4321  4330 I wrap.sh :     #0 0x72dde0d3da68"
+                "  (/data/app/~~X==/pkg-Y==/lib/x86_64/libxul.so+0x13527a68)\n"
+                # not a UBSan report: different tag
+                "12-24 12:10:17.000  7777  7777 E OtherTag : ../x.cpp:1:2:"
+                " runtime error: fake\n"
+                # not a UBSan report: no source location
+                "12-24 12:10:18.000  8888  8888 E wrap.sh : runtime error: fake\n"
+                # unknown source file
+                "12-24 12:10:19.000  2222  2223 I wrap.sh : "
+                "<unknown>: runtime error: a\n"
+                # no column in the source location
+                "12-24 12:10:20.000  3333  3334 I wrap.sh : "
+                "file.cpp:12: runtime error: b\n"
+                # no space before the colon after the tag
+                "12-24 12:10:21.000  4444  4445 I wrap.sh: "
+                "file.cpp:1:2: runtime error: c\n"
                 "07-27 12:10:15.505  1111  1111 I fake log not a match\n",
             )
         raise AssertionError(f"unexpected command {cmd!r}")
@@ -288,17 +312,24 @@ def test_adb_session_asan_report_pids(mocker):
     device = ADBDevice(mocker.Mock(spec_set=ADBWrapper), "fake-serial")
     device.adb.call.side_effect = fake_call
     session = ADBSession(device)
-    # test matching lines
-    assert session.asan_report_pids() == {1234, 5678}
-    # test no matches
+    # test matching lines (UBSan PID is the logcat PID column, not the TID)
+    assert session.sanitizer_report_pids() == {1234, 5678, 4321, 2222, 3333, 4444}
+    # test UBSan only
     device.adb.call.side_effect = None
+    device.adb.call.return_value = ADBResult(
+        0,
+        "12-24 12:10:16.000  4321  4330 I wrap.sh : ../../../widget/android/"
+        "nsAppShell.cpp:455:26: runtime error: index 4 out of bounds\n",
+    )
+    assert session.sanitizer_report_pids() == {4321}
+    # test no matches
     device.adb.call.return_value = ADBResult(0, "07-27 12:10:15.505 I fake log\n")
-    assert session.asan_report_pids() == set()
+    assert session.sanitizer_report_pids() == set()
     # test failed call
     device.adb.call.return_value = ADBResult(1, "==1234==ERROR: AddressSanitizer")
-    assert session.asan_report_pids() == set()
+    assert session.sanitizer_report_pids() == set()
     device.adb.call.return_value = None
-    assert session.asan_report_pids() == set()
+    assert session.sanitizer_report_pids() == set()
 
 
 def test_adb_session_open_files(mocker):

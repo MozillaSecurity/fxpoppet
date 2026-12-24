@@ -24,6 +24,12 @@ if TYPE_CHECKING:
 
 LOG = getLogger(__name__)
 RE_ASAN_REPORT = re.compile(r"==(\d+)==ERROR: AddressSanitizer")
+# UBSan report from the wrap.sh output relay (str for logcat, bytes for log parsing)
+UBSAN_REPORT = r"\swrap\.sh\s*: (?:\S+:\d+(?::\d+)?|<unknown>): runtime error: "
+# captures the PID column of a threadtime logcat line that contains a UBSan report
+RE_UBSAN_REPORT = re.compile(
+    r"^\d+-\d+\s+[\d:.]+\s+(\d+)\s+\d+\s+[A-Z]\s*" + UBSAN_REPORT, re.MULTILINE
+)
 
 __author__ = "Tyson Smith"
 __credits__ = ["Tyson Smith", "Jesse Schwartzentruber"]
@@ -180,20 +186,25 @@ class ADBSession:  # pylint: disable=too-many-public-methods
         result = self.device.call(cmd)
         return result.output if result and result.exit_code == 0 else None
 
-    def asan_report_pids(self) -> set[int]:
-        """Find the PIDs of processes that have reported an ASan error in logcat.
+    def sanitizer_report_pids(self) -> set[int]:
+        """Find the PIDs of processes that have reported a sanitizer error in logcat.
 
         Args:
             None
 
         Returns:
-            PIDs (from the '==PID==' token in the report) with ASan errors found
-            in logcat otherwise an empty set.
+            PIDs with ASan errors (from the '==PID==' token in the report) and PIDs
+            with UBSan errors (from the logcat PID column, which is the wrap.sh output
+            relay, not the browser) found in logcat otherwise an empty set.
         """
-        result = self.device.call(("logcat", "-d", "-e", "ERROR: AddressSanitizer"))
+        result = self.device.call(
+            ("logcat", "-d", "-e", "ERROR: AddressSanitizer|: runtime error: ")
+        )
         if result is None or result.exit_code != 0:
             return set()
-        return {int(x) for x in RE_ASAN_REPORT.findall(result.output)}
+        pids = {int(x) for x in RE_ASAN_REPORT.findall(result.output)}
+        pids.update(int(x) for x in RE_UBSAN_REPORT.findall(result.output))
+        return pids
 
     @classmethod
     def connect(

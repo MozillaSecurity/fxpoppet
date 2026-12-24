@@ -24,7 +24,7 @@ from ffpuppet.minidump_parser import MinidumpParser
 from ffpuppet.sanitizer_util import ASAN_SYMBOLIZE
 from yaml import safe_dump
 
-from .adb_session import DEVICE_TMP, ADBSession, ADBSessionError
+from .adb_session import DEVICE_TMP, UBSAN_REPORT, ADBSession, ADBSessionError
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Mapping
@@ -156,9 +156,9 @@ class ADBProcess:
             return
         try:
             crash_reports = tuple(self.find_crashreports())
-            asan_pids = self._session.asan_report_pids()
+            report_pids = self._session.sanitizer_report_pids()
             # set reason code
-            if crash_reports or asan_pids:
+            if crash_reports or report_pids:
                 self.reason = Reason.ALERT
             elif self.is_running():
                 self.reason = Reason.CLOSED
@@ -166,10 +166,10 @@ class ADBProcess:
                 self.reason = Reason.EXITED
             if crash_reports:
                 self.wait_on_files(crash_reports)
-            # wait for ASan reports still being written to finish before force stop
-            if asan_pids:
+            # wait for sanitizer reports still being written to finish before force stop
+            if report_pids:
                 wait_end = time() + 10
-                while any(self._session.process_exists(x) for x in asan_pids):
+                while any(self._session.process_exists(x) for x in report_pids):
                     if wait_end <= time():
                         break
                     sleep(0.25)
@@ -249,7 +249,8 @@ class ADBProcess:
         if not self.is_running():
             return False
         return (
-            not any(self.find_crashreports()) and not self._session.asan_report_pids()
+            not any(self.find_crashreports())
+            and not self._session.sanitizer_report_pids()
         )
 
     def is_running(self) -> bool:
@@ -551,6 +552,8 @@ class ADBProcess:
         # this will include any line that mentions "Gecko", "MOZ_" or the package name
         tokens = (b"Gecko", b"MOZ_", b"wrap.sh", package_name.encode("utf-8"))
         asan_tid = None
+        ubsan_tid = None
+        re_ubsan = re.compile(UBSAN_REPORT.encode())
         filter_pids = set()
         re_id = re.compile(rb"^\d+-\d+\s+(\d+[:.]){3}\d+\s+(?P<pid>\d+)\s+(?P<tid>\d+)")
         re_prefix = re.compile(rb"^\d+-\d+\s+[\d:.]+\s+\d+\s+\d+\s+[A-Z]\s+")
@@ -563,6 +566,8 @@ class ADBProcess:
                     filter_pids.add(m_id.group("pid"))
                     if asan_tid is None and b": AddressSanitizer:" in line:
                         asan_tid = m_id.group("tid")
+                    if ubsan_tid is None and re_ubsan.search(line):
+                        ubsan_tid = m_id.group("tid")
         LOG.debug("%d interesting pid(s) found in logcat output", len(filter_pids))
         # filter logs
         with (
@@ -587,10 +592,12 @@ class ADBProcess:
                     o_fp.write(line.split(b": ", 1)[-1])
                 else:
                     e_fp.write(line.split(b": ", 1)[-1])
-        # Break out ASan logs (to be removed when ASAN_OPTIONS=logs works)
+        # Break out ASan logs, or UBSan logs if there are no ASan logs
+        # (to be removed when ASAN_OPTIONS=logs works)
         # This could be merged into the above block but it is kept separate
         # so it can be removed easily in the future.
-        if asan_tid is not None:
+        report_tid = asan_tid if asan_tid is not None else ubsan_tid
+        if report_tid is not None:
             asan_log = logs / "log_asan.txt"
             if asan_log.is_file():
                 LOG.warning("log_asan.txt already exist! Overwriting...")
@@ -598,15 +605,19 @@ class ADBProcess:
             with logcat.open("rb") as lc_fp, asan_log.open("wb") as o_fp:
                 for line in lc_fp:
                     # quick check if thread id is in the line
-                    if asan_tid not in line:
+                    if report_tid not in line:
                         continue
-                    # verify the line tid matches ASan thread id
+                    # verify the line tid matches the report thread id
                     m_id = re_id.match(line)
-                    if m_id is None or m_id.group("tid") != asan_tid:
+                    if m_id is None or m_id.group("tid") != report_tid:
                         continue
                     # filter noise before the crash
                     if not found_log:
-                        if b": AddressSanitizer:" not in line:
+                        if asan_tid is not None:
+                            start = b": AddressSanitizer:" in line
+                        else:
+                            start = re_ubsan.search(line) is not None
+                        if not start:
                             continue
                         found_log = True
                     # strip logger info ... "07-27 12:10:15.442  9990  4234 E "
